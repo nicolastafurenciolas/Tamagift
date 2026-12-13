@@ -19,7 +19,20 @@ import { CAST } from '../../../personal/stories';
 // ─────────────────────────────────────────────────────────────────
 
 export const STORY_SPOT = 480;           // donde se para la mascota
-const VISIT_RIGHT = STORY_SPOT - 70;  // los visitantes terminan aquí
+const VISIT_RIGHT = STORY_SPOT - ROOM.PET_W / 2 + 24;  // los visitantes terminan aquí (pegados a la mascota)
+const visitorsOf = (beat) => (beat.visitors || []).map((v) => visitorArt(v.id, v.pose)).filter(Boolean)
+  .map((a) => { const k = 0.8; return { ...a, k, sw: Math.round(a.w * k), sh: Math.round(a.h * k) }; });
+// De derecha a izquierda, pegados a la mascota.
+function layout(beat) {
+  let right = VISIT_RIGHT;
+  return visitorsOf(beat).map((a) => { const left = right - a.sw; right = left + 40; return { ...a, left }; });
+}
+// Dónde mira la cámara: la mascota y sus visitantes, juntos.
+export function storyFocus(beat) {
+  const placed = layout(beat);
+  const left = placed.length ? Math.min(...placed.map((a) => a.left)) : STORY_SPOT - ROOM.PET_W / 2;
+  return Math.round((left + STORY_SPOT + ROOM.PET_W / 2) / 2);
+}
 
 // La planta de la historia: un adorno del catálogo que crece por etapas;
 // en la última, la flor de su ficha (tulipanes, rosas o un jarrón).
@@ -39,11 +52,7 @@ function PlantProp({ prop, pixel }) {
 
 export default function StoryLayer({ beat, pixel }) {
   if (!beat) return null;
-  const arts = (beat.visitors || []).map((v) => visitorArt(v.id, v.pose)).filter(Boolean)
-    .map((a) => { const k = 0.8; return { ...a, k, sw: Math.round(a.w * k), sh: Math.round(a.h * k) }; });
-  // de derecha a izquierda, pegados a la mascota
-  let right = VISIT_RIGHT;
-  const placed = arts.map((a) => { const left = right - a.sw; right = left + 40; return { ...a, left }; });
+  const placed = layout(beat);
   return (
     <>
       {beat.prop && beat.prop.id === 'planta' && <PlantProp prop={beat.prop} pixel={pixel} />}
@@ -64,7 +73,7 @@ export function StoryCard({ who, text, choices, onChoice, onDismiss, dismissLabe
     <div data-photo-skip className="pg-anim-pop" style={{ pointerEvents: 'auto', width: '100%', maxWidth: 300 }}>
       <div style={{ background: C.glass, border: `1.5px solid ${C[tone]}`, borderRadius: 14, padding: '7px 11px 9px', boxShadow: SHADOW.soft, textAlign: 'center' }}>
         {who && <div style={{ fontFamily: FONT.display, fontSize: 11.5, fontWeight: 800, color: C[tone], marginBottom: 2 }}>{who}</div>}
-        <div style={{ fontFamily: FONT.body, fontSize: 13, fontWeight: 600, color: C.ink, lineHeight: 1.3 }}>{text}</div>
+        <div style={{ fontFamily: FONT.body, fontSize: 13, fontWeight: 600, color: C.ink, lineHeight: 1.3 }}>{String(text || '').replace(/([!?…])\./g, '$1')}</div>
       </div>
       <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
         {(choices || []).length ? choices.map((c, i) => (

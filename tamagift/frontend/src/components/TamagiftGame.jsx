@@ -72,8 +72,8 @@ import GiverBubble from './game/personal/GiverBubble';
 import ChestModal from './game/personal/ChestModal';
 import VoicePlayer from './game/personal/VoicePlayer';
 import SendPhotoButton from './game/personal/SendPhotoButton';
-import { CHEST_X, PersonalBack, VISIT_SPOT } from './game/personal/PersonalLayer';
-import { STORY_SPOT, StoryCard, storyWho } from './game/personal/StoryLayer';
+import { CHEST_X, PersonalBack, VISIT_SPOT, VISIT_FOCUS } from './game/personal/PersonalLayer';
+import { STORY_SPOT, StoryCard, storyWho, storyFocus } from './game/personal/StoryLayer';
 import LifeBubble from './game/personal/LifeBubble';
 import DiaryModal from './game/personal/DiaryModal';
 import PackGifts from './game/personal/PackGifts';
@@ -97,6 +97,22 @@ import { findWearable } from '../art/mochi/index.js';
 
 // Cuánto tarda en bajar UN punto de cada barra: con 60 de inicio, el
 // hambre dura ~50 min y el amor ~1h40.
+// Solo en desarrollo: ?dias=N corre el reloj N días para adelante (todo
+// el juego: el cartero, las historias, el diario, las escenas), para
+// probar una semana de juego en un rato.
+if (import.meta.env.DEV && typeof window !== 'undefined' && !window.__tamagiftDias) {
+  const n = Number(new URLSearchParams(window.location.search).get('dias'));
+  if (n) {
+    window.__tamagiftDias = n;
+    const Real = window.Date;
+    const off = n * 86400000;
+    window.Date = class extends Real {
+      constructor(...a) { if (a.length) super(...a); else super(Real.now() + off); }
+      static now() { return Real.now() + off; }
+    };
+  }
+}
+
 const HUNGER_MS = 50 * 1000;
 const LOVE_MS = 100 * 1000;
 // Frotar el baño de punta a punta y cuánto amor da en total.
@@ -617,7 +633,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     const p = g.personal;
     if (!p || !roomCalm()) return;
     // solo en desarrollo: ?dias=2 hace como si hubieran pasado dos días
-    const now = Date.now() + (devQ && devQ.get('dias') ? Number(devQ.get('dias')) * 86400000 : 0);
+    const now = Date.now();
     // un paquete que ya no está en la caja (p. ej. llegó otra partida)
     if (p.showing && p.showing.kind === 'paquete' && !(g.deliveries || []).some((d) => String(d.giftLetterId) === String(p.showing.id))) {
       setPersonal((pp) => clearShowing(pp, p.showing.id));
@@ -630,7 +646,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
       play('good');
       setBubble({ text: `¡El cofre de recuerdos brilla! Llegó el día de abrir la carta de ${giver}`, tone: 'gusta' });
       bubbleHold.current = now + 9000;
-      setSummon({ key: now, x: CHEST_BESIDE, hold: 12 });
+      setSummon({ key: now, x: CHEST_BESIDE, hold: 12, face: 1, focus: CHEST_X - 40 });
       return;
     }
     if (now < bubbleHold.current) return;
@@ -646,7 +662,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
         tone: 'gusta',
       });
       bubbleHold.current = now + 9000;
-      setSummon({ key: now, x: CHEST_BESIDE, hold: 12 });
+      setSummon({ key: now, x: CHEST_BESIDE, hold: 12, face: 1, focus: CHEST_X - 40 });
       return;
     }
     const ev = (g.events || {}).active;
@@ -751,7 +767,24 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
   const storyShown = useRef(new Set());
   lifeBusyRef.current = !!(storyBeat || giverVisit);
   const logD = (ev) => setGame((g) => ({ ...g, diary: logDiary(g.diary, ev) }));
-  const lifeCtx = () => ({ pet, profile, names, seed: slug, weather });
+  const lifeCtx = () => ({ pet, profile, names, seed: slug, weather, petBirthday });
+  // El cumpleaños de la mascota es el aniversario del regalo (el día que
+  // se creó). Solo en desarrollo: ?cumplemascota=MM-DD lo cambia.
+  const petBirthday = (devQ && devQ.get('cumplemascota')) || ((pet && pet.created_at) ? String(pet.created_at).slice(0, 10) : undefined);
+  function birthdayLine(beat) {
+    if (!beat || beat.storyId !== 'cumple' || !petBirthday) return beat;
+    const born = Number(String(petBirthday).slice(0, 4));
+    // el año en que cae el cumpleaños (la víspera del 1 de enero es otro año)
+    const day = beat.stepId === 'fiesta' ? new Date() : new Date(Date.now() + 86400000);
+    const years = born ? day.getFullYear() - born : 0;
+    const cuanto = years === 1 ? 'un año' : `${years} años`;
+    // la víspera es el día antes: el año se cumple mañana
+    const extra = beat.stepId === 'fiesta'
+      ? (years >= 1 ? `¡Hoy hace ${cuanto} que llegué de regalo! 🎂` : '¡Es el día que llegué de regalo! 🎂')
+      : (years >= 1 ? `(Mañana hace ${cuanto} que llegué de regalo)` : '(Mañana es el día que llegué de regalo)');
+    const base = String(beat.text || '').trim();
+    return { ...beat, text: `${base}${/[.!?…)]$/.test(base) ? '' : '.'} ${extra}` };
+  }
   function worldBusy() {
     const g = gameRef.current;
     const p = g.personal || {};
@@ -772,7 +805,10 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     if (!scene || !scene.offer) return;
     if (scene.offer.action === 'playSong') {
       setMusicOpen(true);
-      if (musicRef.current && !music.playing) musicRef.current.toggle();
+      if (musicRef.current) {
+        if (scene.songIndex != null && musicRef.current.playIndex) musicRef.current.playIndex(scene.songIndex);
+        else if (!music.playing) musicRef.current.toggle();
+      }
       fireReaction('music');
       setBubble({ text: '♪ ¡Esa! ♫', tone: 'gusta' });
     } else if (scene.offer.action === 'eat') {
@@ -821,9 +857,9 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
       bubbleHold.current = Date.now() + 9000;
       return true;
     }
-    setStoryBeat(beat);
+    setStoryBeat(birthdayLine(beat));
     if (beat.place === 'puerta') { play('timbre'); setBubble({ text: '¡Din-don! Alguien tocó la puerta', tone: 'gusta' }); }
-    setSummon({ key: Date.now(), x: STORY_SPOT, hold: 45 });
+    setSummon({ key: Date.now(), x: STORY_SPOT, hold: 45, face: -1, focus: storyFocus(beat) });
     return true;
   }
   function chooseStory(choiceId) {
@@ -909,7 +945,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     play('timbre');
     setBubble({ text: `¡Din-don! ¡Vino ${giverMochiName}!`, tone: 'gusta' });
     bubbleHold.current = Date.now() + 6000;
-    setSummon({ key: Date.now(), x: VISIT_SPOT, hold: 45 });
+    setSummon({ key: Date.now(), x: VISIT_SPOT, hold: 45, face: -1, focus: VISIT_FOCUS });
     setGiverVisit({ phase: 'llega', recipe: giverRecipe, kind, id: item.id, line: `¡Hola, ${names.nombre || 'amor'}! Vine en persona a traerte esto 💌` });
   }
   function receiveVisit() {
@@ -926,8 +962,9 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     const v = giverVisit;
     if (!v || v.phase === 'llega' || overlayOpen()) return;
     const now = Date.now();
-    if (v.phase === 'abrazo' && !v.at) { setGiverVisit({ ...v, at: now }); fireReaction('love'); play('good'); return; }
-    if (v.phase === 'abrazo' && now - v.at > 5000) { setGiverVisit({ ...v, phase: 'chau', line: '¡Chau! Vuelvo pronto 💗', at: now }); fireReaction('love'); return; }
+    if (v.phase === 'abrazo' && !v.at) { setGiverVisit({ ...v, at: now, beat: now }); fireReaction('love'); play('good'); return; }
+    if (v.phase === 'abrazo' && now - v.at <= 6000 && now - (v.beat || 0) > 1500) { setGiverVisit({ ...v, beat: now }); fireReaction('love'); return; }
+    if (v.phase === 'abrazo' && now - v.at > 6000) { setGiverVisit({ ...v, phase: 'chau', line: '¡Chau! Vuelvo pronto 💗', at: now }); fireReaction('love'); return; }
     if (v.phase === 'chau' && now - v.at > 2600) setGiverVisit(null);
   };
   useEffect(() => {
@@ -1475,7 +1512,12 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     );
   }
 
-  const displayMood = cinematicAvailable ? 'enojado' : mood;
+  // en el abrazo con el mochi de quien regala, feliz aunque tenga hambre
+  // y en una escena de historia, la cara que pide ese paso (feliz en su
+  // cumpleaños, tristecita si está resfriada)
+  const displayMood = cinematicAvailable ? 'enojado'
+    : giverVisit && giverVisit.phase !== 'llega' ? 'feliz'
+      : storyBeat && storyBeat.mood ? storyBeat.mood : mood;
   const outfits = pet.outfits || [];
   const activeOutfit = game.equippedOutfit != null ? outfits.find((o) => o.id === game.equippedOutfit) : null;
   // Cómo se ve ahora (receta de mochi; las mascotas viejas, sus PNG).

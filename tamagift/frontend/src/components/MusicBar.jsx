@@ -193,6 +193,20 @@ const MusicBar = forwardRef(function MusicBar({ songs, open = false, onClose, on
       }
       play();
     },
+    // Una canción en particular (la que tararea la mascota). Spotify no se
+    // puede arrancar desde afuera: queda elegida para darle play.
+    playIndex(i) {
+      if (!list.length) return;
+      const k = Math.max(0, Math.min(list.length - 1, Number(i) || 0));
+      if (k === index) { play(); return; }
+      wantPlayRef.current = true;
+      setIndex(k);
+      if (list[k].source_type === 'upload' && audioRef.current) {
+        audioRef.current.src = list[k].audio_data;
+        audioRef.current.play().catch(() => {});
+        wantPlayRef.current = false;
+      }
+    },
     play,
     pause,
     toggle() { if (playing) pause(); else play(); },

@@ -103,8 +103,10 @@ export function stepPet(p, dt, rnd = Math.random) {
       p.timer = p.rush ? Math.max(7, p.hold || 0) : 2.6 + rnd() * 6.5;
       p.rush = false;
       p.hold = 0;
-      // A veces se queda mirando para el otro lado.
-      if (rnd() < 0.35) p.facing = -p.facing;
+      // si la llamaron para mirar a alguien, lo mira; si no, a veces se
+      // queda mirando para el otro lado
+      if (p.faceOnArrive) { p.facing = p.faceOnArrive; p.faceOnArrive = 0; }
+      else if (rnd() < 0.35) p.facing = -p.facing;
     }
   }
   p.x = clamp(p.x, ROOM.PET_W * 0.5, ROOM.W - ROOM.PET_W * 0.5);
@@ -114,7 +116,12 @@ export function stepPet(p, dt, rnd = Math.random) {
 export function stepCamera(cam, p, dt, worldViewW, maxCam, editing, now) {
   // Sigue a la mascota, salvo que acabes de arrastrar con el dedo.
   if (now > cam.manualUntil && !editing) {
-    const want = clamp(p.x - worldViewW / 2, 0, maxCam);
+    // mientras dura una escena (una visita), la cámara mira ese punto
+    const scene = cam.focus && now < cam.focus.until ? cam.focus : null;
+    let want = (scene ? scene.x : p.x) - worldViewW / 2;
+    // si la escena no cabe en la pantalla, la mascota queda entera adentro
+    if (scene) want = clamp(want, p.target + ROOM.PET_W * 0.5 + 12 - worldViewW, p.target - ROOM.PET_W * 0.5 - 12);
+    want = clamp(want, 0, maxCam);
     cam.x += (want - cam.x) * (1 - Math.exp(-dt * 2.6));
   }
   cam.x = clamp(cam.x, 0, maxCam);
@@ -266,7 +273,7 @@ export default function Room({
   extraReserved = 0,   // alto que ocupan paneles abiertos debajo (comida, música)
   parcel = false,      // hay una caja en la puerta
   onOpenParcel,
-  summon = null,       // { key, x, hold? }: la mascota camina hasta x (p. ej. a abrir la puerta) y se queda `hold` s
+  summon = null,       // { key, x, hold?, face?, focus? }: la mascota camina hasta x (p. ej. a abrir la puerta), se queda `hold` s mirando a `face` y la cámara encuadra `focus`
   paintJob = null,     // { kind: 'pared'|'piso', value, key }: obra en curso
   onPaintDone,
   world = null,        // { phase, weather, lightsOff }
@@ -398,8 +405,12 @@ export default function Room({
     p.state = 'walk';
     p.rush = true;
     p.hold = summon.hold || 0;   // segundos que se queda al llegar
+    p.faceOnArrive = summon.face || 0;   // hacia dónde mira al llegar (-1 izquierda)
     p.facing = p.target > p.x ? 1 : -1;
     cam.current.manualUntil = 0;
+    // `focus`: la cámara encuadra ese punto mientras dura (p. ej. la
+    // mascota y su visita, juntas)
+    cam.current.focus = summon.focus != null ? { x: summon.focus, until: performance.now() + Math.max(7, summon.hold || 0) * 1000 } : null;
   }, [summon && summon.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Guarda dónde quedó la mascota al salir, para que no reaparezca

@@ -14,6 +14,7 @@ import {
 } from '../../art/kitchen';
 import { useStory } from '../../personal/story';
 import { giverRecipes } from '../../personal/recipes';
+import { activePacks, themedFoodName } from '../../personal/packs';
 import { PetSprite, FoodSprite } from './common';
 import { useFinish } from './meta';
 import { LevelMap, StarRow } from './levelUi';
@@ -115,6 +116,10 @@ function RecipeRun({ level, recipe, look, onExit, onComplete, special = null, fr
   const { finish, later } = useFinish(onComplete);
   const [W, H] = useStageSize();
   const food = findFood(recipe.food);
+  // con un pack por gustos activado, el plato lleva su nombre temático
+  const story = useStory();
+  const themed = themedFoodName(recipe.food, activePacks(story.profile));
+  const dishName = themed || (food ? food.name : recipe.name);
 
   function stepDone(q) {
     const next = [...qs, q];
@@ -129,7 +134,7 @@ function RecipeRun({ level, recipe, look, onExit, onComplete, special = null, fr
       const stars = starsForCooking(score);
       setPhase('done');
       play('ding');
-      const dishes = [{ id: recipe.food, n: portionsFor(stars), name: food ? food.name : recipe.name }];
+      const dishes = [{ id: recipe.food, n: portionsFor(stars), name: dishName }];
       // la receta de quien regala no es un nivel: el juego lo sabe por `special`
       // (sin `level`, el juego de siempre la cuenta en el nivel 1, que ya está abierto)
       if (special) finish(score, 4200, { level: 1, won: true, stars, dishes, special: { id: special.giftId, name: special.name, from } });
@@ -144,7 +149,7 @@ function RecipeRun({ level, recipe, look, onExit, onComplete, special = null, fr
 
   return (
     <Screen>
-      <ScreenHeader title={recipe.name} onBack={onExit} />
+      <ScreenHeader title={special ? recipe.name : themed || recipe.name} onBack={onExit} />
       {phase === 'step' && (
         <>
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
@@ -173,7 +178,7 @@ function RecipeRun({ level, recipe, look, onExit, onComplete, special = null, fr
                 </div>
               ))}
             </div>
-            <p style={{ fontFamily: FONT.display, fontSize: 18, fontWeight: 800, color: C.ink, margin: 0, textAlign: 'center', padding: '0 12px' }}>{special ? `¡${special.name} listo!` : `¡${food ? food.name : recipe.name} listo!`}</p>
+            <p style={{ fontFamily: FONT.display, fontSize: 18, fontWeight: 800, color: C.ink, margin: 0, textAlign: 'center', padding: '0 12px' }}>{special ? `¡${special.name} listo!` : `¡${dishName} listo!`}</p>
             <StarRow n={stars} size={30} animate gap={4} />
             {special ? (
               <p style={{ fontFamily: FONT.hand || FONT.body, fontSize: 15.5, color: C.ink, margin: '2px 18px 0', textAlign: 'center', lineHeight: 1.3 }}>
@@ -205,7 +210,7 @@ function RecipeRun({ level, recipe, look, onExit, onComplete, special = null, fr
           )}
           {!special && <DishArt id={recipe.food} size={86} />}
           {special && <p style={{ fontFamily: FONT.display, fontSize: 12, fontWeight: 800, color: C.roseDeep, margin: '4px 0 0' }}>{from ? `La receta de ${from}` : 'Una receta con historia'}</p>}
-          <h2 style={{ fontFamily: FONT.display, fontSize: 19, fontWeight: 800, color: C.ink, margin: '6px 0 4px' }}>{recipe.name}</h2>
+          <h2 style={{ fontFamily: FONT.display, fontSize: 19, fontWeight: 800, color: C.ink, margin: '6px 0 4px' }}>{special ? recipe.name : themed || recipe.name}</h2>
           {special && special.story && (
             <p style={{ fontFamily: FONT.hand || FONT.body, fontSize: 16, color: C.ink, margin: '2px 0 10px', lineHeight: 1.35, whiteSpace: 'pre-wrap' }}>“{special.story}”</p>
           )}

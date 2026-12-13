@@ -33,7 +33,28 @@ const SHELF_X = CHEST_X + 40, SHELF_Y = ROOM.FLOOR_Y - 96;
 const DIARY_W = 66, DIARY_H = 54;
 // el mochi de quien regala, cuando viene en persona (junto a la puerta)
 export const VISIT_SPOT = 480;          // donde espera la mascota
-const GIVER_SIZE = 170, GIVER_LEFT = VISIT_SPOT - 70 - GIVER_SIZE;
+const GIVER_SIZE = 170, GIVER_LEFT = VISIT_SPOT - ROOM.PET_W / 2 - GIVER_SIZE + 26;
+// la cámara encuadra a los dos juntos (en el celular se ven ~440 unidades)
+export const VISIT_FOCUS = Math.round((GIVER_LEFT + VISIT_SPOT + ROOM.PET_W / 2) / 2);
+
+// Corazoncitos que suben entre los dos (el abrazo). Pasan por <Sprite>,
+// así cada estilo los dibuja a su manera (pixel, neón, papel…).
+const HEART_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 21 C4.5 15.5 3 12 3 8.6 A4.5 4.5 0 0 1 12 6.8 A4.5 4.5 0 0 1 21 8.6 C21 12 19.5 15.5 12 21 Z" fill="#FF6F91" stroke="#4A3439" stroke-width="1.6"/></svg>';
+function Hearts({ x, bottom, pixel }) {
+  return [0, 1, 2, 3, 4].map((i) => {
+    const s = 22 + (i % 2) * 8;
+    return (
+      <div
+        key={i} aria-hidden
+        style={{ position: 'absolute', left: x - 14 + (i - 2) * 16, top: bottom - 40, zIndex: 6, pointerEvents: 'none', opacity: 0, animation: `pg-hug-heart 2.2s ease-out ${i * 0.38}s infinite` }}
+      >
+        <Sprite markup={HEART_SVG} cacheKey="hug-heart" w={s} h={s} pixel={pixel} />
+      </div>
+    );
+  });
+}
+const HUG_CSS = '@keyframes pg-hug-heart { 0% { opacity: 0; transform: translateY(0) scale(0.6); } 20% { opacity: 1; } 100% { opacity: 0; transform: translateY(-120px) scale(1.1); } }'
+  + '@keyframes pg-hug-lean { 0%, 100% { transform: translateX(34px) rotate(9deg); } 50% { transform: translateX(40px) rotate(12deg); } }';
 
 function Tap({ x, y, w, h, onTap, label, children, className, style }) {
   return (
@@ -97,9 +118,14 @@ function GiverVisit({ visit, pixel }) {
         label={visit.phase === 'llega' ? 'Recibir lo que trae' : 'El mochi de quien te regaló esto'}
         onTap={visit.phase === 'llega' ? visit.onTap : undefined} style={{ zIndex: 3, cursor: visit.phase === 'llega' ? 'pointer' : 'default' }}
       >
-        <div className={visit.phase === 'abrazo' ? 'pg-parcel' : undefined}><PetArt recipe={visit.recipe} mood="feliz" size={GIVER_SIZE} /></div>
+        {/* en el abrazo se acerca y se inclina hacia la mascota */}
+        <div style={{ transformOrigin: '50% 95%', transition: 'transform 0.6s ease', transform: visit.phase === 'llega' ? 'none' : 'translateX(34px) rotate(9deg)', animation: visit.phase === 'abrazo' ? 'pg-hug-lean 1.4s ease-in-out infinite' : 'none' }}>
+          <PetArt recipe={visit.recipe} mood="feliz" size={GIVER_SIZE} />
+        </div>
         {visit.phase === 'llega' && <div className="pg-parcel" style={{ position: 'absolute', right: -14, bottom: 14 }}>{icon}</div>}
       </Tap>
+      <style>{HUG_CSS}</style>
+      {visit.phase === 'abrazo' && <Hearts x={GIVER_LEFT + GIVER_SIZE + 10} bottom={ROOM.H - GIVER_SIZE} pixel={pixel} />}
     </div>
   );
 }
