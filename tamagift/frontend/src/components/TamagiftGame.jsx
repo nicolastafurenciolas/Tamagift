@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { lookOf, parseRecipe } from '../petLook';
 import { C, FONT, SHADOW } from '../theme';
-import { loadPet, feedPetRemote, redesignPetRemote, setActiveDesignRemote, setPetStyleRemote, fetchGameSave, pushGameSave, fetchLetters, fetchLetter, markLetterOpened, fetchReplies, parseProfile, sendReply } from '../api';
+import { loadPet, feedPetRemote, redesignPetRemote, setActiveDesignRemote, setPetStyleRemote, fetchGameSave, pushGameSave, fetchLetters, fetchLetter, markLetterOpened, fetchReplies, parseProfile, sendReply, claimDevice, getPlayerToken, getOwnerToken } from '../api';
+import DeviceLink from './game/DeviceLink';
 import MailArchive from './game/MailArchive';
 import { PhotoModal, AlbumModal } from './game/Album';
 import { photoDate } from '../snapshot';
@@ -272,6 +273,29 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     };
   }, []);
 
+  // ── Este dispositivo: ¿puede guardar? ─────────────────────────────
+  // 'player' (el celular de quien recibe), 'owner' (el de quien regaló,
+  // probando), 'guest' (otro: solo mira), 'pending' (todavía no abrió el
+  // regalo: se vincula al tocar "Toca para abrir"), 'offline'.
+  const roleRef = useRef('pending');
+  const [device, setDevice] = useState('pending');
+  const setRole = (r) => { roleRef.current = r; setDevice(r); };
+  // Mientras no se sepa, la partida no se sube (se reintenta después); un
+  // invitado nunca la sube.
+  const pushSaveAs = useCallback((s, body, opts) => {
+    const r = roleRef.current;
+    if (r === 'guest') return Promise.resolve({ failed: 403 });
+    if (r === 'pending' || r === 'offline') return Promise.resolve(null);
+    return pushGameSave(s, body, opts);
+  }, []);
+  const linkDevice = useCallback(async () => {
+    const r = await claimDevice(slug);
+    setRole(r);
+    if (r === 'player' || r === 'owner') { if (syncRef.current) syncRef.current.schedule(); }
+    if (r === 'guest') setBubble({ text: 'En este celular solo puedo mirar: lo que juegues aquí no se guarda. Vincúlalo en Estilo', tone: 'casual' });
+    return r;
+  }, [slug]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Carga ─────────────────────────────────────────────────────────
   useEffect(() => {
     let alive = true;
@@ -280,11 +304,17 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
       const { pet: data, mode } = await loadPet(slug);
       if (!alive) return;
       if (mode === 'error' || mode === 'missing') { setLoadState(mode); return; }
+      // Ya vinculado (o de quien regaló): se confirma ahora. Si no, se
+      // vincula al abrir el regalo (abrirlo es aceptar la política).
+      if (mode === 'live' && (getPlayerToken(slug) || getOwnerToken(slug) || devOpened)) {
+        await linkDevice();
+        if (!alive) return;
+      }
       // La partida: la de este dispositivo o la del servidor, la más nueva.
       if (mode === 'live') {
         if (syncRef.current) syncRef.current.stop();
         const sync = new CloudSync(slug, {
-          api: { fetchSave: fetchGameSave, pushSave: pushGameSave },
+          api: { fetchSave: fetchGameSave, pushSave: pushSaveAs },
           hydrate: hydrateGameState,
           onRemote: (state) => adoptRemoteRef.current(state),
         });
@@ -1273,6 +1303,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
   function handleOpenGift() {
     play('pop');
     later(() => setOpened(true), 450);
+    if (loadState === 'live' && roleRef.current === 'pending') linkDevice();
     if (musicRef.current) musicRef.current.start();
     // Si todas sus canciones son de Spotify, no hay forma de arrancarlas
     // solas: se abre el reproductor para que le den play.
@@ -1928,6 +1959,9 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
           </p>
           <StylePicker value={style.id} onChange={chooseStyle} look={look} size={64} />
           <button onClick={() => { play('pop'); setStyleOpen(false); }} className="pg-btn pg-btn-rose pg-focus" style={{ marginTop: 14, padding: '11px 28px', fontSize: 14 }}>Listo</button>
+          {loadState === 'live' && (
+            <DeviceLink slug={slug} device={device} onLinked={() => { setRole('player'); setStyleOpen(false); setLoadAttempt((a) => a + 1); }} />
+          )}
         </Modal>
       )}
     </div>

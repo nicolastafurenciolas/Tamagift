@@ -9,6 +9,7 @@ import PetArt from '../components/PetArt';
 import { ActionButton } from '../components/ui';
 import { IconEnvelope, IconGift, IconFrame, IconHeart, IconPaw, IconCamera } from '../components/icons';
 import { AlbumGrid } from '../components/game/Album';
+import PrivacyControls from '../components/rincon/PrivacyControls';
 import { play } from '../sound';
 import { callName } from '../personal/catalog';
 import { suggestions, happenings, dayKey } from '../personal/suggest';
@@ -289,6 +290,9 @@ export default function MailboxPage() {
                   <SentHistory r={r} />
                 </Fold>
               )}
+              <Fold title="Privacidad y datos" hint="Celulares vinculados y borrar el regalo" icon={IconPaw} color={C.inkSoft}>
+                <PrivacyControls slug={slug} auth={authRef.current} linked={!!r.recipient_linked} names={names} />
+              </Fold>
             </div>
           </>
         )}

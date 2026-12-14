@@ -6,14 +6,12 @@ mascota). Corren solas, con una base de prueba temporal:
 import os
 import tempfile
 
-_tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp, "prueba.db").replace("\\", "/")
-os.environ["REQUIRE_ACCESS_KEY"] = "0"
+from _testutil import setup_env, GiftClient, same_file  # noqa: E402
+_tmp = setup_env()
 
-from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
 
-client = TestClient(main.app)
+client = GiftClient(main.app)
 TINY = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 JPG = "data:image/jpeg;base64," + "A" * 200
 
@@ -32,8 +30,8 @@ def run():
     # la lista: miniaturas, la más nueva primero, sin la foto grande
     lst = client.get(f"/api/pets/{slug}/snapshots").json()
     assert [s["id"] for s in lst] == [second["id"], first["id"]]
-    assert lst[0]["thumb"] == JPG and lst[0]["image"] is None
-    assert client.get(f"/api/pets/{slug}/snapshots/{first['id']}").json()["image"] == JPG
+    assert same_file(client, lst[0]["thumb"], JPG) and lst[0]["image"] is None
+    assert same_file(client, client.get(f"/api/pets/{slug}/snapshots/{first['id']}").json()["image"], JPG)
     assert client.get(f"/api/pets/{other}/snapshots/{first['id']}").status_code == 404
 
     # borrar

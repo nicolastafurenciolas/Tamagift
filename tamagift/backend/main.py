@@ -4,7 +4,7 @@ import secrets
 import string
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.orm import Session
 
 from datetime import datetime, timezone, timedelta
@@ -16,6 +16,11 @@ import database
 import models
 import schemas
 import licensing
+import storage
+
+# Versión de la política de tratamiento de datos que se acepta al crear
+# (frontend/src/legal.js). Si la política cambia, se sube este número.
+POLICY_VERSION = "2026-12-14"
 
 models.Base.metadata.create_all(bind=database.engine)
 
@@ -48,6 +53,14 @@ LATE_COLUMNS = [
     ("letters", "payload", "TEXT"),
     ("letters", "audio", "TEXT"),
     ("letters", "opened_at", "TIMESTAMP"),
+    ("pets", "recipient_token", "VARCHAR(40)"),
+    ("pets", "recipient_linked_at", "TIMESTAMP"),
+    ("pets", "link_code", "VARCHAR(8)"),
+    ("pets", "link_code_expires", "TIMESTAMP"),
+    ("pets", "link_code_tries", "INTEGER DEFAULT 0"),
+    ("pets", "consent_at", "TIMESTAMP"),
+    ("pets", "consent_version", "VARCHAR(20)"),
+    ("pets", "recipient_consent_at", "TIMESTAMP"),
 ]
 
 
@@ -169,8 +182,36 @@ def access_key_required():
     return {"requerida": REQUIRE_ACCESS_KEY}
 
 
+class _Media:
+    """Guarda los data URL de una petición como archivos (storage.py) y,
+    si la petición falla a mitad de camino, borra los que alcanzó a
+    guardar para no dejar archivos huérfanos."""
+
+    def __init__(self):
+        self.saved = []
+
+    def __call__(self, value):
+        try:
+            out = storage.store(value)
+        except storage.MediaError as e:
+            raise HTTPException(status_code=422, detail=f"archivo-{e}")
+        if out is not value and storage.is_media_url(out):
+            self.saved.append(out)
+        return out
+
+    def rollback(self):
+        for url in self.saved:
+            storage.discard(url)
+        self.saved = []
+
+
 @app.post("/api/pets", response_model=schemas.PetCreated)
 def create_pet(payload: schemas.PetCreate, db: Session = Depends(database.get_db)):
+    # Sin la autorización de tratamiento de datos no se crea nada (ni se
+    # gasta la llave).
+    if not payload.acepta_datos:
+        raise HTTPException(status_code=400, detail="falta-autorizacion")
+
     slug = generate_slug()
     while db.query(models.Pet).filter(models.Pet.slug == slug).first():
         slug = generate_slug()
@@ -180,54 +221,63 @@ def create_pet(payload: schemas.PetCreate, db: Session = Depends(database.get_db
     if REQUIRE_ACCESS_KEY:
         _claim_access_key(db, payload.access_key, slug)
 
-    pet = models.Pet(
-        slug=slug,
-        name=payload.name,
-        creator_name=payload.creator_name,
-        recipient_name=payload.recipient_name,
-        drawing_normal=payload.drawing_normal,
-        drawing_feliz=payload.drawing_feliz,
-        drawing_enojado=payload.drawing_enojado,
-        recipe_original=payload.recipe_original,
-        app_style=payload.app_style,
-        owner_token=secrets.token_urlsafe(18),
-        profile=payload.profile,
-    )
-    db.add(pet)
-    db.flush()
+    media = _Media()
+    try:
+        pet = models.Pet(
+            slug=slug,
+            name=payload.name,
+            creator_name=payload.creator_name,
+            recipient_name=payload.recipient_name,
+            drawing_normal=media(payload.drawing_normal),
+            drawing_feliz=media(payload.drawing_feliz),
+            drawing_enojado=media(payload.drawing_enojado),
+            recipe_original=payload.recipe_original,
+            app_style=payload.app_style,
+            owner_token=secrets.token_urlsafe(18),
+            profile=payload.profile,
+            consent_at=_now(),
+            consent_version=payload.version_politica or POLICY_VERSION,
+        )
+        db.add(pet)
+        db.flush()
 
-    for f in payload.food_preferences:
-        db.add(models.FoodPreference(
-            pet_id=pet.id, food_name=f.food_name,
-            preference=f.preference, reaction_message=f.reaction_message,
-            image=f.image,
-        ))
-    for p in payload.phrases:
-        db.add(models.Phrase(pet_id=pet.id, category=p.category, text=p.text))
-    for ph in payload.photos:
-        db.add(models.Photo(pet_id=pet.id, url=ph.url, caption=ph.caption, used_for=ph.used_for, price=ph.price))
-    for s in payload.songs:
-        db.add(models.Song(
-            pet_id=pet.id, title=s.title, source_type=s.source_type,
-            embed_url=s.embed_url or "", audio_data=s.audio_data,
-        ))
-    for o in payload.outfits:
-        db.add(models.Outfit(
-            pet_id=pet.id, name=o.name, price=o.price,
-            drawing_normal=o.drawing_normal, drawing_feliz=o.drawing_feliz, drawing_enojado=o.drawing_enojado,
-            recipe=o.recipe,
-        ))
+        for f in payload.food_preferences:
+            db.add(models.FoodPreference(
+                pet_id=pet.id, food_name=f.food_name,
+                preference=f.preference, reaction_message=f.reaction_message,
+                image=media(f.image),
+            ))
+        for p in payload.phrases:
+            db.add(models.Phrase(pet_id=pet.id, category=p.category, text=p.text))
+        for ph in payload.photos:
+            db.add(models.Photo(pet_id=pet.id, url=media(ph.url), caption=ph.caption, used_for=ph.used_for, price=ph.price))
+        for s in payload.songs:
+            db.add(models.Song(
+                pet_id=pet.id, title=s.title, source_type=s.source_type,
+                embed_url=s.embed_url or "", audio_data=media(s.audio_data),
+            ))
+        for o in payload.outfits:
+            db.add(models.Outfit(
+                pet_id=pet.id, name=o.name, price=o.price,
+                drawing_normal=media(o.drawing_normal), drawing_feliz=media(o.drawing_feliz),
+                drawing_enojado=media(o.drawing_enojado),
+                recipe=o.recipe,
+            ))
 
-    for d in payload.decor_items:
-        db.add(models.DecorItem(
-            pet_id=pet.id, name=d.name, description=d.description,
-            price=d.price, image=d.image, ratio=d.ratio,
-        ))
+        for d in payload.decor_items:
+            db.add(models.DecorItem(
+                pet_id=pet.id, name=d.name, description=d.description,
+                price=d.price, image=media(d.image), ratio=d.ratio,
+            ))
 
-    for w in payload.whack_targets:
-        db.add(models.WhackTarget(pet_id=pet.id, name=w.name, image=w.image))
+        for w in payload.whack_targets:
+            db.add(models.WhackTarget(pet_id=pet.id, name=w.name, image=media(w.image)))
 
-    db.commit()
+        db.commit()
+    except Exception:
+        db.rollback()
+        media.rollback()
+        raise
     db.refresh(pet)
     return pet
 
@@ -259,10 +309,11 @@ def get_manifest(slug: str, db: Session = Depends(database.get_db)):
 
 
 @app.post("/api/pets/{slug}/feed", response_model=schemas.FeedResponse)
-def feed_pet(slug: str, payload: schemas.FeedRequest, db: Session = Depends(database.get_db)):
+def feed_pet(slug: str, payload: schemas.FeedRequest, request: Request, db: Session = Depends(database.get_db)):
     pet = db.query(models.Pet).filter(models.Pet.slug == slug).first()
     if not pet:
         raise HTTPException(status_code=404, detail="Mascota no encontrada")
+    _require_player(pet, request)
 
     # Comparación exacta sin distinguir mayúsculas. Antes era un ILIKE:
     # un nombre con "%" o "_" funcionaba como comodín y podía dar la
@@ -300,7 +351,7 @@ def feed_pet(slug: str, payload: schemas.FeedRequest, db: Session = Depends(data
 
 
 @app.post("/api/pets/{slug}/redesign", response_model=schemas.PetOut)
-def redesign_pet(slug: str, payload: schemas.RedesignIn, db: Session = Depends(database.get_db)):
+def redesign_pet(slug: str, payload: schemas.RedesignIn, request: Request, db: Session = Depends(database.get_db)):
     """Guarda un rediseño hecho por quien recibe el regalo.
 
     Solo hay DOS diseños posibles, nunca un historial: el original (que
@@ -311,6 +362,7 @@ def redesign_pet(slug: str, payload: schemas.RedesignIn, db: Session = Depends(d
     pet = db.query(models.Pet).filter(models.Pet.slug == slug).first()
     if not pet:
         raise HTTPException(status_code=404, detail="Mascota no encontrada")
+    _require_player(pet, request)
 
     # Pets creados antes de este feature nunca mandaron recipe_original:
     # se rellena con el recipe actual para no dejar el campo vacío.
@@ -325,24 +377,35 @@ def redesign_pet(slug: str, payload: schemas.RedesignIn, db: Session = Depends(d
             used_for=models.PhotoUseEnum.poster,
         ))
 
-    pet.recipe_redesign = json.dumps(payload.recipe)
-    pet.drawing_normal_redesign = payload.drawing_normal
-    pet.drawing_feliz_redesign = payload.drawing_feliz
-    pet.drawing_enojado_redesign = payload.drawing_enojado
-    pet.active_design = "redesign"
-
-    db.commit()
+    media = _Media()
+    old = [pet.drawing_normal_redesign, pet.drawing_feliz_redesign, pet.drawing_enojado_redesign]
+    try:
+        pet.recipe_redesign = json.dumps(payload.recipe)
+        pet.drawing_normal_redesign = media(payload.drawing_normal)
+        pet.drawing_feliz_redesign = media(payload.drawing_feliz)
+        pet.drawing_enojado_redesign = media(payload.drawing_enojado)
+        pet.active_design = "redesign"
+        db.commit()
+    except Exception:
+        db.rollback()
+        media.rollback()
+        raise
+    # El rediseño anterior se reemplaza (nunca hay historial): sus
+    # archivos ya no los usa nadie.
+    for url in old:
+        storage.discard(url)
     db.refresh(pet)
     return pet
 
 
 @app.post("/api/pets/{slug}/design", response_model=schemas.PetOut)
-def set_active_design(slug: str, payload: schemas.ActiveDesignIn, db: Session = Depends(database.get_db)):
+def set_active_design(slug: str, payload: schemas.ActiveDesignIn, request: Request, db: Session = Depends(database.get_db)):
     """Alterna cuál de los dos diseños se muestra. No cobra nada: el pago de
     1000 monedas ya se validó y descontó en el cliente antes de rediseñar."""
     pet = db.query(models.Pet).filter(models.Pet.slug == slug).first()
     if not pet:
         raise HTTPException(status_code=404, detail="Mascota no encontrada")
+    _require_player(pet, request)
     if payload.active_design == "redesign" and pet.recipe_redesign is None:
         raise HTTPException(status_code=400, detail="todavia no hay rediseno")
 
@@ -384,6 +447,25 @@ def _can_write(db, pet, auth):
         if row and row.used_by_slug == pet.slug:
             return True
     return False
+
+
+def _same(a, b):
+    return bool(a and b and secrets.compare_digest(str(a), str(b)))
+
+
+def _is_player(pet, request: Request, player=None, owner=None):
+    """¿Puede escribir en la partida de quien recibe? Su dispositivo
+    vinculado (cabecera X-Player-Token) o quien regaló (X-Owner-Token,
+    que también juega su regalo para probarlo). `player` / `owner` sirven
+    para el guardado, que los manda en el cuerpo."""
+    player = request.headers.get("x-player-token") or player
+    owner = request.headers.get("x-owner-token") or owner
+    return _same(player, pet.recipient_token) or _same(owner, pet.owner_token)
+
+
+def _require_player(pet, request: Request, player=None, owner=None):
+    if not _is_player(pet, request, player, owner):
+        raise HTTPException(status_code=403, detail="sin-permiso")
 
 
 def _iso(dt):
@@ -439,13 +521,19 @@ def send_letter(slug: str, payload: schemas.LetterIn, db: Session = Depends(data
     recent = db.query(models.Letter).filter(models.Letter.pet_id == pet.id, models.Letter.created_at >= since).count()
     if recent >= LETTERS_PER_DAY:
         raise HTTPException(status_code=429, detail="muchas-cartas")
-    letter = models.Letter(
-        pet_id=pet.id, text=payload.text.strip(), photo=payload.photo or None,
-        kind=payload.kind, open_at=_parse_when(payload.open_at),
-        payload=payload.payload or None, audio=payload.audio or None,
-    )
-    db.add(letter)
-    db.commit()
+    media = _Media()
+    try:
+        letter = models.Letter(
+            pet_id=pet.id, text=payload.text.strip(), photo=media(payload.photo or None),
+            kind=payload.kind, open_at=_parse_when(payload.open_at),
+            payload=payload.payload or None, audio=media(payload.audio or None),
+        )
+        db.add(letter)
+        db.commit()
+    except Exception:
+        db.rollback()
+        media.rollback()
+        raise
     db.refresh(letter)
     return _letter_out(letter, False, giver=True)
 
@@ -470,9 +558,10 @@ def get_letter(slug: str, letter_id: int, db: Session = Depends(database.get_db)
 
 
 @app.post("/api/pets/{slug}/letters/{letter_id}/opened", response_model=schemas.LetterOut)
-def mark_letter_opened(slug: str, letter_id: int, db: Session = Depends(database.get_db)):
+def mark_letter_opened(slug: str, letter_id: int, request: Request, db: Session = Depends(database.get_db)):
     """Quien recibe abrió la carta: quien regaló lo ve en su rincón."""
     pet = _pet_or_404(db, slug)
+    _require_player(pet, request)
     letter = db.query(models.Letter).filter(models.Letter.pet_id == pet.id, models.Letter.id == letter_id).first()
     if not letter:
         raise HTTPException(status_code=404, detail="Carta no encontrada")
@@ -506,18 +595,25 @@ def _reply_out(r, with_photo=False):
 
 
 @app.post("/api/pets/{slug}/replies", response_model=schemas.ReplyOut)
-def send_reply(slug: str, payload: schemas.ReplyIn, db: Session = Depends(database.get_db)):
+def send_reply(slug: str, payload: schemas.ReplyIn, request: Request, db: Session = Depends(database.get_db)):
     pet = _pet_or_404(db, slug)
+    _require_player(pet, request)
     if not (payload.text or "").strip() and not payload.photo and not payload.ref:
         raise HTTPException(status_code=400, detail="vacia")
     since = _now() - timedelta(days=1)
     recent = db.query(models.Reply).filter(models.Reply.pet_id == pet.id, models.Reply.created_at >= since).count()
     if recent >= REPLIES_PER_DAY:
         raise HTTPException(status_code=429, detail="muchas")
-    r = models.Reply(pet_id=pet.id, kind=payload.kind, text=(payload.text or "").strip() or None,
-                     photo=payload.photo or None, ref=payload.ref)
-    db.add(r)
-    db.commit()
+    media = _Media()
+    try:
+        r = models.Reply(pet_id=pet.id, kind=payload.kind, text=(payload.text or "").strip() or None,
+                         photo=media(payload.photo or None), ref=payload.ref)
+        db.add(r)
+        db.commit()
+    except Exception:
+        db.rollback()
+        media.rollback()
+        raise
     db.refresh(r)
     return _reply_out(r)
 
@@ -570,6 +666,7 @@ def rincon(slug: str, payload: schemas.MailboxAuth, db: Session = Depends(databa
     replies = (db.query(models.Reply).filter(models.Reply.pet_id == pet.id)
                .order_by(models.Reply.id.desc()).limit(120).all())
     out_replies = [_reply_out(r) for r in replies]
+    recipient_linked = bool(pet.recipient_token)
     now = _now()
     for r in replies:
         if not r.seen_at:
@@ -581,6 +678,7 @@ def rincon(slug: str, payload: schemas.MailboxAuth, db: Session = Depends(databa
         slug=pet.slug, name=pet.name, creator_name=pet.creator_name, recipient_name=pet.recipient_name,
         recipe=active, app_style=pet.app_style, profile=pet.profile, created_at=_iso(pet.created_at),
         last_seen_day=save.updated_at.date().isoformat() if save and save.updated_at else None,
+        recipient_linked=recipient_linked,
         letters=[_letter_out(l, False, giver=True) for l in letters],
         replies=out_replies,
     )
@@ -600,20 +698,32 @@ def _snap_out(s, full=False):
 
 
 @app.post("/api/pets/{slug}/snapshots", response_model=schemas.SnapshotOut)
-def add_snapshot(slug: str, payload: schemas.SnapshotIn, db: Session = Depends(database.get_db)):
+def add_snapshot(slug: str, payload: schemas.SnapshotIn, request: Request, db: Session = Depends(database.get_db)):
     pet = _pet_or_404(db, slug)
+    _require_player(pet, request)
     since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
     q = db.query(models.Snapshot).filter(models.Snapshot.pet_id == pet.id)
     if q.filter(models.Snapshot.created_at >= since).count() >= SNAPSHOTS_PER_DAY:
         raise HTTPException(status_code=429, detail="muchas-fotos")
-    snap = models.Snapshot(pet_id=pet.id, image=payload.image, thumb=payload.thumb, caption=(payload.caption or "").strip() or None)
-    db.add(snap)
-    db.flush()
-    extra = q.count() - SNAPSHOTS_MAX
-    if extra > 0:
-        for old in q.order_by(models.Snapshot.id.asc()).limit(extra).all():
-            db.delete(old)
-    db.commit()
+    media = _Media()
+    pruned = []
+    try:
+        snap = models.Snapshot(pet_id=pet.id, image=media(payload.image), thumb=media(payload.thumb),
+                               caption=(payload.caption or "").strip() or None)
+        db.add(snap)
+        db.flush()
+        extra = q.count() - SNAPSHOTS_MAX
+        if extra > 0:
+            for old in q.order_by(models.Snapshot.id.asc()).limit(extra).all():
+                pruned += [old.image, old.thumb]
+                db.delete(old)
+        db.commit()
+    except Exception:
+        db.rollback()
+        media.rollback()
+        raise
+    for url in pruned:
+        storage.discard(url)
     db.refresh(snap)
     return _snap_out(snap)
 
@@ -636,13 +746,17 @@ def get_snapshot(slug: str, snap_id: int, db: Session = Depends(database.get_db)
 
 
 @app.delete("/api/pets/{slug}/snapshots/{snap_id}")
-def delete_snapshot(slug: str, snap_id: int, db: Session = Depends(database.get_db)):
+def delete_snapshot(slug: str, snap_id: int, request: Request, db: Session = Depends(database.get_db)):
     pet = _pet_or_404(db, slug)
+    _require_player(pet, request)
     snap = db.query(models.Snapshot).filter(models.Snapshot.pet_id == pet.id, models.Snapshot.id == snap_id).first()
     if not snap:
         raise HTTPException(status_code=404, detail="Foto no encontrada")
+    files = [snap.image, snap.thumb]
     db.delete(snap)
     db.commit()
+    for url in files:
+        storage.discard(url)
     return {"ok": True}
 
 
@@ -675,6 +789,7 @@ async def post_save(slug: str, request: Request, db: Session = Depends(database.
     pet = db.query(models.Pet).filter(models.Pet.slug == slug).first()
     if not pet:
         raise HTTPException(status_code=404, detail="Mascota no encontrada")
+    _require_player(pet, request, payload.player, payload.owner)
 
     data = json.dumps(payload.data)
     now = datetime.now(timezone.utc)
@@ -707,12 +822,146 @@ async def post_save(slug: str, request: Request, db: Session = Depends(database.
 
 
 @app.post("/api/pets/{slug}/style", response_model=schemas.StyleIn)
-def set_style(slug: str, payload: schemas.StyleIn, db: Session = Depends(database.get_db)):
+def set_style(slug: str, payload: schemas.StyleIn, request: Request, db: Session = Depends(database.get_db)):
     """Guarda el estilo visual que eligió quien recibe el regalo, para
     que lo vea igual desde cualquier dispositivo."""
     pet = db.query(models.Pet).filter(models.Pet.slug == slug).first()
     if not pet:
         raise HTTPException(status_code=404, detail="Mascota no encontrada")
+    _require_player(pet, request)
     pet.app_style = payload.app_style
     db.commit()
     return schemas.StyleIn(app_style=pet.app_style)
+
+
+# ── Dispositivos de quien recibe ────────────────────────────────────
+# Ver Pet.recipient_token. El juego llama a /claim al abrir el regalo en
+# un dispositivo que todavía no tiene llave.
+
+LINK_CODE_MINUTES = 15
+LINK_CODE_TRIES = 5
+
+
+@app.post("/api/pets/{slug}/claim", response_model=schemas.ClaimOut)
+def claim_recipient(slug: str, payload: schemas.ClaimIn, request: Request, db: Session = Depends(database.get_db)):
+    pet = _pet_or_404(db, slug)
+    now = _now()
+
+    # Este dispositivo ya está vinculado: solo se confirma.
+    current = request.headers.get("x-player-token")
+    if _same(current, pet.recipient_token):
+        return schemas.ClaimOut(token=current)
+
+    if payload.code:
+        # Otro celular de quien recibe, con el código que le dio el primero.
+        # Un código vale 15 minutos y 5 intentos: no se puede adivinar.
+        if not pet.link_code or not pet.recipient_token or (pet.link_code_expires and pet.link_code_expires < now):
+            raise HTTPException(status_code=410, detail="codigo-vencido")
+        if not _same(payload.code.strip(), pet.link_code):
+            pet.link_code_tries = (pet.link_code_tries or 0) + 1
+            if pet.link_code_tries >= LINK_CODE_TRIES:
+                pet.link_code = None
+            db.commit()
+            raise HTTPException(status_code=403, detail="codigo-incorrecto")
+        token = pet.recipient_token
+        pet.link_code = None
+        db.commit()
+        return schemas.ClaimOut(token=token)
+
+    # Primer dispositivo: gana el primero (UPDATE condicional, como las
+    # llaves de acceso). Abrir el regalo cuenta como aceptar la política
+    # de datos: la pantalla de apertura lo dice junto al botón.
+    token = secrets.token_urlsafe(18)
+    claimed = (db.query(models.Pet)
+               .filter(models.Pet.id == pet.id, models.Pet.recipient_token.is_(None))
+               .update({"recipient_token": token, "recipient_linked_at": now, "recipient_consent_at": now},
+                       synchronize_session=False))
+    db.commit()
+    if claimed != 1:
+        raise HTTPException(status_code=409, detail="ya-vinculado")
+    return schemas.ClaimOut(token=token)
+
+
+@app.post("/api/pets/{slug}/link-code", response_model=schemas.LinkCodeOut)
+def new_link_code(slug: str, request: Request, db: Session = Depends(database.get_db)):
+    """Código de 6 dígitos para vincular otro celular de quien recibe."""
+    pet = _pet_or_404(db, slug)
+    _require_player(pet, request)
+    if not pet.recipient_token:
+        raise HTTPException(status_code=409, detail="sin-vincular")
+    pet.link_code = f"{secrets.randbelow(1_000_000):06d}"
+    pet.link_code_expires = _now() + timedelta(minutes=LINK_CODE_MINUTES)
+    pet.link_code_tries = 0
+    db.commit()
+    return schemas.LinkCodeOut(code=pet.link_code, expires_in=LINK_CODE_MINUTES * 60)
+
+
+@app.post("/api/pets/{slug}/recipient/reset")
+def reset_recipient(slug: str, payload: schemas.MailboxAuth, db: Session = Depends(database.get_db)):
+    """Quien regaló desvincula los dispositivos de su pareja (cambió de
+    celular, o lo abrió primero otra persona). El próximo dispositivo que
+    abra el regalo queda vinculado. La partida no se pierde."""
+    pet = _pet_or_404(db, slug)
+    if not _can_write(db, pet, payload):
+        raise HTTPException(status_code=403, detail="sin-permiso")
+    pet.recipient_token = None
+    pet.recipient_linked_at = None
+    pet.link_code = None
+    db.commit()
+    return {"ok": True}
+
+
+def _pet_media(db, pet):
+    """Todas las rutas /media/… de una mascota (para borrarlas)."""
+    urls = [pet.drawing_normal, pet.drawing_feliz, pet.drawing_enojado,
+            pet.drawing_normal_redesign, pet.drawing_feliz_redesign, pet.drawing_enojado_redesign]
+    urls += [f.image for f in pet.food_preferences]
+    urls += [p.url for p in pet.photos]
+    urls += [s.audio_data for s in pet.songs]
+    for o in pet.outfits:
+        urls += [o.drawing_normal, o.drawing_feliz, o.drawing_enojado]
+    urls += [d.image for d in pet.decor_items]
+    urls += [w.image for w in pet.whack_targets]
+    for l in db.query(models.Letter).filter(models.Letter.pet_id == pet.id):
+        urls += [l.photo, l.audio]
+    urls += [r.photo for r in db.query(models.Reply).filter(models.Reply.pet_id == pet.id)]
+    for s in db.query(models.Snapshot).filter(models.Snapshot.pet_id == pet.id):
+        urls += [s.image, s.thumb]
+    # Sin repetir: el póster de recuerdo del rediseño usa el mismo archivo
+    # que el dibujo original.
+    return list(dict.fromkeys(u for u in urls if storage.is_media_url(u)))
+
+
+@app.post("/api/pets/{slug}/delete")
+def delete_pet(slug: str, payload: schemas.MailboxAuth, db: Session = Depends(database.get_db)):
+    """Derecho de supresión (Ley 1581): quien regaló borra el regalo y
+    TODO lo que tiene (fotos, audios, cartas, respuestas, álbum, partida).
+    No se puede deshacer. La llave de acceso sigue gastada."""
+    pet = _pet_or_404(db, slug)
+    if not _can_write(db, pet, payload):
+        raise HTTPException(status_code=403, detail="sin-permiso")
+    files = _pet_media(db, pet)
+    for model in (models.Letter, models.Reply, models.Snapshot, models.GameSave):
+        db.query(model).filter(model.pet_id == pet.id).delete(synchronize_session=False)
+    db.delete(pet)
+    db.commit()
+    for url in files:
+        storage.discard(url)
+    return {"ok": True, "archivos": len(files)}
+
+
+# ── Archivos (fotos, dibujos, audios) ───────────────────────────────
+
+@app.get("/media/{key}")
+def get_media(key: str):
+    data = storage.read(key)
+    if data is None:
+        raise HTTPException(status_code=404, detail="no-existe")
+    return Response(content=data, media_type=storage.content_type(key), headers={
+        # La clave nunca cambia de contenido. "private": que ningún
+        # intermediario se quede con una copia (si se borra, se borra).
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Access-Control-Allow-Origin": "*",
+    })

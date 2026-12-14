@@ -158,6 +158,7 @@ export async function createPet(payload) {
   if (res.status === 400 || res.status === 409) {
     let reason = 'clave-invalida';
     try { reason = (await res.json()).detail || reason; } catch (e) { /* da igual */ }
+    if (reason === 'falta-autorizacion') throw new CreatePetError('falta-autorizacion');
     throw new AccessKeyError(reason);
   }
   // Algún dato no pasó la validación del servidor (texto demasiado
@@ -225,6 +226,81 @@ export async function loadPet(slug) {
   return { pet: null, mode: failed ? 'error' : 'demo' };
 }
 
+// ── Quién puede escribir en la partida de quien recibe ───────────────
+// Leer el regalo solo pide el link. Escribir (guardar la partida, el
+// álbum, responder, cambiar el estilo…) pide la llave de ESTE
+// dispositivo: la recibe el primero que abre el regalo (ver /claim en
+// el backend). Así, si el link se filtra, un desconocido puede mirarlo
+// pero no borrar fotos ni pisar la partida. Quien regaló escribe con su
+// llave del buzón (cuando prueba su propio regalo).
+
+const PLAYER_KEY = (slug) => `tamagift:player:${slug}`;
+export function getPlayerToken(slug) {
+  try { return localStorage.getItem(PLAYER_KEY(slug)); } catch (e) { return null; }
+}
+function savePlayerToken(slug, token) {
+  try {
+    if (token) localStorage.setItem(PLAYER_KEY(slug), token);
+    else localStorage.removeItem(PLAYER_KEY(slug));
+  } catch (e) { /* no es grave */ }
+}
+
+// Cabeceras de quien juega este regalo en este dispositivo.
+export function playerHeaders(slug, extra = {}) {
+  const h = { ...extra };
+  const p = getPlayerToken(slug);
+  const o = getOwnerToken(slug);
+  if (p) h['X-Player-Token'] = p;
+  if (o) h['X-Owner-Token'] = o;
+  return h;
+}
+
+// Al abrir el regalo: ¿este dispositivo puede guardar? Devuelve
+//   'player'  → vinculado (o se acaba de vincular: es el primero)
+//   'owner'   → es el dispositivo de quien regaló
+//   'guest'   → otro dispositivo ya está vinculado: aquí solo se mira
+//   'offline' → el servidor no contestó (se reintenta al recargar)
+export async function claimDevice(slug) {
+  // El celular de quien regaló nunca se queda con el regalo: si lo abre
+  // para probarlo, juega con su propia llave y deja libre el lugar.
+  if (getOwnerToken(slug) && !getPlayerToken(slug)) return 'owner';
+  try {
+    const res = await jsonPostH(slug, `${API_BASE}/api/pets/${slug}/claim`, {});
+    if (res.ok) { savePlayerToken(slug, (await res.json()).token); return 'player'; }
+    if (res.status === 409) {
+      savePlayerToken(slug, null);
+      return getOwnerToken(slug) ? 'owner' : 'guest';
+    }
+    return getPlayerToken(slug) ? 'player' : (getOwnerToken(slug) ? 'owner' : 'offline');
+  } catch (e) {
+    return getPlayerToken(slug) ? 'player' : (getOwnerToken(slug) ? 'owner' : 'offline');
+  }
+}
+
+// Vincula este dispositivo con el código de 6 dígitos que muestra el otro.
+// Devuelve 'ok' | 'incorrecto' | 'vencido' | 'sin-conexion'.
+export async function linkWithCode(slug, code) {
+  try {
+    const res = await jsonPostH(slug, `${API_BASE}/api/pets/${slug}/claim`, { code: String(code || '').replace(/\D/g, '') });
+    if (res.ok) { savePlayerToken(slug, (await res.json()).token); return 'ok'; }
+    if (res.status === 403) return 'incorrecto';
+    if (res.status === 410) return 'vencido';
+    return 'sin-conexion';
+  } catch (e) {
+    return 'sin-conexion';
+  }
+}
+
+// Un código para vincular otro celular: { code, expires_in } o null.
+export async function newLinkCode(slug) {
+  try {
+    const res = await jsonPostH(slug, `${API_BASE}/api/pets/${slug}/link-code`, {});
+    return res.ok ? await res.json() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 // Guarda el estilo visual elegido por quien recibe el regalo, para que
 // lo vea igual en cualquier dispositivo. Si falla no pasa nada: el
 // estilo también queda guardado en este dispositivo.
@@ -232,7 +308,7 @@ export async function setPetStyleRemote(slug, styleId) {
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/style`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: playerHeaders(slug, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ app_style: styleId }),
     }, 8000);
     return res.ok;
@@ -247,7 +323,7 @@ export async function feedPetRemote(slug, foodName) {
   try {
     const res = await fetch(`${API_BASE}/api/pets/${slug}/feed`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: playerHeaders(slug, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ food_name: foodName }),
     });
     if (!res.ok) throw new Error('feed-failed');
@@ -264,7 +340,7 @@ export async function redesignPetRemote(slug, { recipe, drawing_normal, drawing_
   try {
     const res = await fetch(`${API_BASE}/api/pets/${slug}/redesign`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: playerHeaders(slug, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ recipe, drawing_normal, drawing_feliz, drawing_enojado }),
     });
     if (!res.ok) throw new Error('redesign-failed');
@@ -279,7 +355,7 @@ export async function setActiveDesignRemote(slug, activeDesign) {
   try {
     const res = await fetch(`${API_BASE}/api/pets/${slug}/design`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: playerHeaders(slug, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ active_design: activeDesign }),
     });
     if (!res.ok) throw new Error('design-failed');
@@ -315,7 +391,9 @@ export async function pushGameSave(slug, { data, rev, savedAt, force = false }, 
     const res = await fetch(`${API_BASE}/api/pets/${slug}/save`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ data, rev, saved_at: Math.round(savedAt || 0), force }),
+      // La llave va en el cuerpo (no en cabeceras): así sigue siendo una
+      // petición simple, que el navegador manda también al cerrar.
+      body: JSON.stringify({ data, rev, saved_at: Math.round(savedAt || 0), force, player: getPlayerToken(slug), owner: getOwnerToken(slug) }),
       keepalive,
     });
     if (res.ok) return { ok: true, ...(await res.json()) };
@@ -398,7 +476,7 @@ export async function fetchLetter(slug, id) {
 // Quien recibe abrió la carta (quien regaló lo ve en su rincón).
 export async function markLetterOpened(slug, id) {
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/letters/${Number(id)}/opened`, { method: 'POST' }, 10000);
+    const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/letters/${Number(id)}/opened`, { method: 'POST', headers: playerHeaders(slug) }, 10000);
     return res.ok ? await res.json() : null;
   } catch (e) {
     return null;
@@ -411,7 +489,41 @@ export async function markLetterOpened(slug, id) {
 const jsonPost = (url, body, method = 'POST', ms = 15000) => fetchWithTimeout(url, {
   method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 }, ms);
+// Igual, con la llave de quien juega en este dispositivo.
+function jsonPostH(slug, url, body, method = 'POST', ms = 15000) {
+  return fetchWithTimeout(url, {
+    method, headers: playerHeaders(slug, { 'Content-Type': 'application/json' }), body: JSON.stringify(body),
+  }, ms);
+}
 const authBody = ({ token, accessKey } = {}) => ({ token: token || null, access_key: accessKey || null });
+
+// Quien regaló desvincula los celulares de su pareja (el próximo que abra
+// el regalo queda vinculado). true | false | 'sin-permiso'.
+export async function resetRecipient(slug, auth) {
+  try {
+    const res = await jsonPost(`${API_BASE}/api/pets/${slug}/recipient/reset`, authBody(auth));
+    if (res.status === 403) return 'sin-permiso';
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+// Borra el regalo y todos sus datos, para siempre. true | false | 'sin-permiso'.
+export async function deletePetForever(slug, auth) {
+  try {
+    const res = await jsonPost(`${API_BASE}/api/pets/${slug}/delete`, authBody(auth), 'POST', 30000);
+    if (res.status === 403) return 'sin-permiso';
+    if (res.ok) {
+      try {
+        ['pet', 'owner', 'player', 'sync', 'gamestate'].forEach((k) => localStorage.removeItem(`tamagift:${k}:${slug}`));
+      } catch (e) { /* no es grave */ }
+    }
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
 
 // Guarda la ficha personal entera (objeto). Devuelve true/false o 'sin-permiso'.
 export async function saveProfile(slug, profile, auth) {
@@ -449,7 +561,7 @@ export function parseProfile(raw) {
 // 'canje' (ref = id del cupón) | 'meta'. Devuelve { ok, reply } o { error }.
 export async function sendReply(slug, { kind, text, photo, ref }) {
   try {
-    const res = await jsonPost(`${API_BASE}/api/pets/${slug}/replies`, { kind, text: text || null, photo: photo || null, ref: ref || null }, 'POST', 30000);
+    const res = await jsonPostH(slug, `${API_BASE}/api/pets/${slug}/replies`, { kind, text: text || null, photo: photo || null, ref: ref || null }, 'POST', 30000);
     if (res.ok) return { ok: true, reply: await res.json() };
     if (res.status === 429) return { error: 'muchas' };
     if (res.status === 413 || res.status === 422) return { error: 'muy-pesada' };
@@ -498,7 +610,7 @@ export async function answerReply(slug, id, { answer, done = false }, auth) {
 export async function saveSnapshot(slug, { image, thumb, caption }) {
   try {
     const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/snapshots`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: playerHeaders(slug, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ image, thumb, caption: caption || null }),
     }, 30000);
     if (res.ok) return { ok: true, snap: await res.json() };
@@ -531,7 +643,7 @@ export async function getSnapshot(slug, id) {
 
 export async function deleteSnapshot(slug, id) {
   try {
-    const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/snapshots/${Number(id)}`, { method: 'DELETE' }, 15000);
+    const res = await fetchWithTimeout(`${API_BASE}/api/pets/${slug}/snapshots/${Number(id)}`, { method: 'DELETE', headers: playerHeaders(slug) }, 15000);
     return res.ok;
   } catch (e) {
     return false;

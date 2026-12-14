@@ -49,11 +49,23 @@ fotos: al desplegar esta versión aparecen solas, sin tocar nada.)
 3. Abrí el servicio que se creó → pestaña **Settings**:
    - **Root Directory**: `tamagift/backend`
    - El resto se detecta solo (usa el `Procfile` que ya está en el repo).
-4. Pestaña **Variables** → agregá estas dos:
+4. Pestaña **Variables** → agregá estas:
    ```
    DATABASE_URL = <la cadena que copiaste de Supabase en el paso 1>
    REQUIRE_ACCESS_KEY = 1
+   MEDIA_BACKEND = supabase
+   SUPABASE_URL = https://<tu-proyecto>.supabase.co
+   SUPABASE_SERVICE_KEY = <Supabase → Settings → API → service_role>
+   SUPABASE_BUCKET = tamamochi-media
    ```
+   Las fotos, dibujos y audios ya **no** van dentro de la base: van a
+   Supabase Storage (ver `storage.py`). Antes de desplegar, en Supabase →
+   **Storage → New bucket** creá `tamamochi-media` y dejalo **privado** (sin
+   "Public bucket"): el backend lo lee con la clave `service_role` y se lo
+   sirve al juego.
+
+   > La clave `service_role` da acceso total a tu Supabase: va **solo** en
+   > Railway, nunca en Netlify ni en el repositorio.
 5. Esperá a que termine el despliegue. En **Settings → Networking → Generate
    Domain** te da una URL pública tipo `tamagift-production.up.railway.app`.
 6. **Comprobalo**: abrí `https://TU-URL.up.railway.app/docs` en el navegador.
@@ -91,11 +103,18 @@ python generate_keys.py --estado
 ## PASO 4 — Netlify (el frontend)
 
 1. Entrá a netlify.com → **Add new site → Import an existing project** → GitHub
-   → elegí `Tamagift`.
+   → elegí `Tamagift`. **Rama: `main`** (es la que tiene la versión actual;
+   no despliegues ramas viejas).
 2. Configuración del build:
    - **Base directory**: `tamagift/frontend`
    - El comando (`npm run build`) y la carpeta (`dist`) ya vienen en
      `netlify.toml`, no hace falta escribirlos.
+   - **Antes del primer deploy**, en `tamagift/frontend/netlify.toml` cambiá
+     `https://TU-URL.up.railway.app` por tu URL de Railway (la regla de
+     `/media/*`). Sin eso no se ven las fotos ni suenan los audios.
+   - **Antes de vender**, completá tus datos en
+     `tamagift/frontend/src/legal.js` (la política de datos los muestra en
+     rojo mientras digan `[COMPLETAR…]`).
 3. Antes de desplegar, **Add environment variables**:
    ```
    VITE_API_BASE = https://TU-URL.up.railway.app
@@ -131,6 +150,11 @@ en blanco sin decir por qué. Railway se redespliega solo al guardar la variable
      cubierta por pruebas automáticas.
    - Que ningún juego obligue a hacer scroll.
 5. Probá que la MISMA llave ya no sirve para crear otra mascota.
+6. Abrí el link del regalo en un **segundo** celular: tiene que decir que solo
+   puede mirar. En el primero, Estilo → «Vincular otro celular» da un código;
+   escribilo en el segundo y desde ahí ya guarda.
+7. Mirá `https://tamagift.netlify.app/privacidad`: no tiene que quedar nada en
+   rojo.
 
 ---
 
@@ -175,16 +199,17 @@ y volver a poner las dos variables de entorno.
 
 ## Cuidado con el espacio
 
-Las fotos y el audio se guardan dentro de la fila de la mascota. Las fotos ya
-se achican en el navegador antes de enviarse (lado mayor 1280 px, ~250 KB cada
-una), así que una mascota **sin canciones subidas** pesa alrededor de **2-3 MB**.
-Lo que más pesa ahora son las canciones subidas como archivo: hasta 10 MB cada
-una (unos 13 MB en la base). El plan gratis de Supabase ronda los 500 MB, o sea
-**unas 150-250 mascotas sin audio subido, bastantes menos con audio**.
+Desde el 14/12/2026 las fotos, dibujos y audios van a **Supabase Storage** y en
+la base queda solo una ruta corta (`/media/…`). Una mascota ocupa unos pocos KB
+en la base; los archivos (2-3 MB por mascota sin canciones subidas, hasta
+~10 MB por canción subida) ocupan Storage, que en el plan gratis trae 1 GB
+(unas 300-400 mascotas sin audio subido). Pasado eso, el plan pago de Supabase.
 
-Cuando te acerques al límite hay dos caminos: pasar al plan pago, o mover las
-imágenes y el audio a **Supabase Storage** (que ya viene incluido) y dejar en la
-base solo el enlace. Lo segundo es lo correcto a mediano plazo y está anotado
-como pendiente.
+Si tenías regalos creados **antes** de este cambio, pasalos a archivos una vez
+(con las mismas variables de entorno de Railway):
+```powershell
+python migrate_media.py            # muestra cuánto movería
+python migrate_media.py --aplicar  # lo hace
+```
 
-Podés vigilarlo en Supabase → **Settings → Usage**.
+Podés vigilar el espacio en Supabase → **Settings → Usage**.

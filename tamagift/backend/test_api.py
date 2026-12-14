@@ -6,16 +6,27 @@ BASE = "http://127.0.0.1:8000"
 TINY_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 
 
+OWNER = {}  # slug -> llave del buzón: alimentar pide ser quien juega (o quien regaló)
+
+
 def call(method, path, body=None):
     url = BASE + path
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    parts = path.split("/")
+    if len(parts) > 3 and parts[3] in OWNER:
+        headers["X-Owner-Token"] = OWNER[parts[3]]
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        out = json.loads(resp.read().decode("utf-8"))
+    if path == "/api/pets" and method == "POST":
+        OWNER[out["slug"]] = out["owner_token"]
+    return out
 
 
 print("=== 1) Crear mascota ===")
 pet = call("POST", "/api/pets", {
+    "acepta_datos": True,
     "name": "Mochi",
     "creator_name": "Nicolas",
     "recipient_name": "Sarah",

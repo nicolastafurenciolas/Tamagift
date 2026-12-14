@@ -9,14 +9,12 @@ import json
 import os
 import tempfile
 
-_tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp, "prueba.db").replace("\\", "/")
-os.environ["REQUIRE_ACCESS_KEY"] = "0"
+from _testutil import setup_env, GiftClient  # noqa: E402
+_tmp = setup_env()
 
-from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
 
-client = TestClient(main.app)
+client = GiftClient(main.app)
 TINY_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 
 

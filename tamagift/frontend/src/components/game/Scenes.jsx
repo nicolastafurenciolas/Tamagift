@@ -182,6 +182,14 @@ export function OpeningScreen({ petName, creatorName, look, onOpen }) {
       <button onClick={(e) => { e.stopPropagation(); open(); }} className="pg-btn pg-btn-rose pg-focus pg-anim-pop" style={{ position: 'relative', fontSize: 16, padding: '14px 30px', marginTop: 4 }}>
         Toca para abrir tu regalo
       </button>
+      {/* Aviso de datos (Ley 1581): abrirlo es la autorización, por eso va
+          junto al botón y antes de tocarlo. */}
+      <p style={{ position: 'absolute', left: 16, right: 16, bottom: 'max(14px, env(safe-area-inset-bottom))', margin: 0, fontSize: 11, lineHeight: 1.4, color: C.inkSoft }}>
+        Al abrirlo aceptas que se guarde lo que hagas aquí (tu partida, fotos y respuestas) según la{' '}
+        <a href="/privacidad" target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: C.ink, fontWeight: 700 }}>
+          política de datos
+        </a>.
+      </p>
     </div>
   );
 }

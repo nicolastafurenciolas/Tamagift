@@ -201,6 +201,10 @@ class PetCreate(BaseModel):
     decor_items: List[DecorItemIn] = Field(default=[], max_length=12)
     whack_targets: List[WhackTargetIn] = Field(default=[], max_length=8)
     profile: Optional[str] = Field(default=None, max_length=PROFILE_MAX)
+    # Autorización de tratamiento de datos (casilla del último paso del
+    # asistente). Sin ella no se crea el regalo.
+    acepta_datos: bool = False
+    version_politica: Optional[str] = Field(default=None, max_length=20)
 
     @field_validator("profile")
     @classmethod
@@ -350,6 +354,8 @@ class RinconOut(BaseModel):
     # Última vez que quien recibe guardó la partida (no minuto a minuto:
     # solo el día, para cuidar su privacidad).
     last_seen_day: Optional[str] = None
+    # ¿Ya abrió el regalo algún dispositivo de quien recibe?
+    recipient_linked: bool = False
     letters: List[LetterOut] = []
     replies: List[ReplyOut] = []
 
@@ -407,6 +413,10 @@ class GameSaveIn(BaseModel):
     # Versión sobre la que trabajó el dispositivo (0 = nunca guardó).
     rev: int = Field(default=0, ge=0)
     saved_at: int = Field(default=0, ge=0)
+    # Va en el cuerpo y no en una cabecera: así el guardado sigue saliendo
+    # como texto plano (sin consulta previa de CORS) al cerrar la pestaña.
+    player: Optional[str] = Field(default=None, max_length=60)
+    owner: Optional[str] = Field(default=None, max_length=60)
 
     @field_validator("data")
     @classmethod
@@ -420,6 +430,20 @@ class GameSaveOut(BaseModel):
     data: Optional[dict] = None
     rev: int = 0
     saved_at: int = 0
+
+
+class ClaimIn(BaseModel):
+    # Código de 6 dígitos para vincular otro celular (opcional).
+    code: Optional[str] = Field(default=None, max_length=12)
+
+
+class ClaimOut(BaseModel):
+    token: str
+
+
+class LinkCodeOut(BaseModel):
+    code: str
+    expires_in: int
 
 
 class FeedRequest(BaseModel):

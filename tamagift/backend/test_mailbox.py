@@ -7,17 +7,15 @@ Corren solas, con una base de prueba temporal:
 import os
 import tempfile
 
-_tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(_tmp, "prueba.db").replace("\\", "/")
-os.environ["REQUIRE_ACCESS_KEY"] = "0"
+from _testutil import setup_env, GiftClient, same_file  # noqa: E402
+_tmp = setup_env()
 
-from fastapi.testclient import TestClient  # noqa: E402
 import main  # noqa: E402
 import models  # noqa: E402
 import database  # noqa: E402
 import licensing  # noqa: E402
 
-client = TestClient(main.app)
+client = GiftClient(main.app)
 TINY_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 
 
@@ -56,7 +54,7 @@ def run():
     assert [l["id"] for l in lst] == [first["id"], second["id"]]
     assert all(l["photo"] is None for l in lst)
     assert [l["id"] for l in client.get(f"/api/pets/{slug}/letters?after={first['id']}").json()] == [second["id"]]
-    assert client.get(f"/api/pets/{slug}/letters/{second['id']}").json()["photo"] == TINY_PNG
+    assert same_file(client, client.get(f"/api/pets/{slug}/letters/{second['id']}").json()["photo"], TINY_PNG)
     assert client.get(f"/api/pets/{other['slug']}/letters/{second['id']}").status_code == 404
 
     # la llave de acceso con que se compró el regalo también sirve
@@ -114,7 +112,7 @@ def regalo_vivo():
     assert client.post(f"/api/pets/{slug}/letters", json={"kind": "voz", "audio": TINY_PNG, "token": token}).status_code == 422
     vz = client.post(f"/api/pets/{slug}/letters", json={"kind": "voz", "audio": "data:audio/webm;base64,AAAA", "token": token}).json()
     assert vz["has_audio"] is True and vz["audio"] is None
-    assert client.get(f"/api/pets/{slug}/letters/{vz['id']}").json()["audio"].startswith("data:audio/")
+    assert client.get(f"/api/pets/{slug}/letters/{vz['id']}").json()["audio"].endswith(".webm")
     # abrir una carta normal la marca
     op = client.post(f"/api/pets/{slug}/letters/{pk['id']}/opened").json()
     assert op["opened_at"]

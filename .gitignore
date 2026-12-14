@@ -13,6 +13,8 @@ llaves-*.csv
 *.db
 *.sqlite
 *.sqlite3
+# Fotos y audios de los regalos guardados en local (backend/storage.py).
+tamagift/backend/media/
 
 # Variables de entorno: claves, URLs de base de datos, credenciales.
 .env

@@ -57,6 +57,25 @@ class Pet(Base):
     # (ver Letter). Solo se entrega una vez, al crear la mascota.
     owner_token = Column(String(40), nullable=True)
 
+    # Llave de quien recibe. Antes bastaba con conocer el link para
+    # guardar la partida o borrar fotos del álbum: si el link se filtraba
+    # (se comparte por WhatsApp), un desconocido podía borrarlo todo.
+    # Ahora el primer dispositivo que abre el regalo (que no sea el de
+    # quien regaló) recibe esta llave y solo con ella se escribe. Otro
+    # celular se vincula con un código de 6 dígitos que da el primero, o
+    # quien regaló reinicia la vinculación desde su rincón.
+    recipient_token = Column(String(40), nullable=True)
+    recipient_linked_at = Column(DateTime, nullable=True)
+    link_code = Column(String(8), nullable=True)
+    link_code_expires = Column(DateTime, nullable=True)
+    link_code_tries = Column(Integer, nullable=True, default=0)
+
+    # Autorización de tratamiento de datos (Ley 1581 de 2012): quién la
+    # dio, cuándo y sobre qué versión de la política.
+    consent_at = Column(DateTime, nullable=True)
+    consent_version = Column(String(20), nullable=True)
+    recipient_consent_at = Column(DateTime, nullable=True)
+
     # Lo personal que quien regala sigue sumando después de crear el
     # regalo (ver PLAN_REGALO_VIVO.md): ficha de gustos, fechas de la
     # pareja, mensajes por situación, cupones, lugares, recetas y su

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { C, FONT, SHADOW, DRAW_COLORS, soft } from '../theme';
 import { IconGift, IconSparkle, IconClose, IconBack, IconCamera, IconPencil, IconEnvelope } from './icons';
 import { createPet, accessKeyRequired, checkAccessKey, AccessKeyError, CreatePetError } from '../api';
+import { VERSION as POLICY_VERSION } from '../legal';
 import { toEmbedUrl, providerLabel } from '../embed';
 import { DEFAULT_RECIPE, recipeToPngDataUrl } from '../PetRecipe';
 import PetArt from './PetArt';
@@ -1197,6 +1198,7 @@ const SUBMIT_ERROR_TEXT = {
   'muy-pesado': 'El regalo pesa demasiado para enviarlo. Prueba quitando alguna canción subida o algunas fotos, y vuelve a tocar "Finalizar".',
   'servidor': 'El servidor tuvo un problema. Espera un momento y vuelve a tocar "Finalizar". Nada de lo que hiciste se perdió.',
   'datos': 'Algún dato no es válido (un texto demasiado largo o algo vacío). Revisa los pasos anteriores y vuelve a intentarlo.',
+  'falta-autorizacion': 'Falta marcar la casilla de la política de datos.',
 };
 
 // Caja de regalo de la bienvenida (pasa por el motor de estilos).
@@ -1284,6 +1286,7 @@ function aboutSummary(about) {
 
 function SummaryStep({ petName, partnerName, previewRecipe, appStyle, foods, phrases, photos, songs, about, situationCount, submitState, submitError, resultSlug, resultMode, resultToken, onFinalize, onCopyLink, copyState }) {
   const link = resultSlug ? `${window.location.origin}/p/${resultSlug}` : '';
+  const [consent, setConsent] = useState(false);
   return (
     <StepShell title="Revisa y finaliza" subtitle="Así va a quedar el regalo">
       {/* Antes estos recuadros mostraban solo la capa de retoques (casi
@@ -1311,9 +1314,21 @@ function SummaryStep({ petName, partnerName, previewRecipe, appStyle, foods, phr
       </div>
 
       {submitState !== 'success' && (
-        <button onClick={onFinalize} disabled={submitState === 'sending'} className="pg-btn pg-btn-rose pg-focus" style={{ width: '100%', padding: 14, fontSize: 15, marginBottom: 12, opacity: submitState === 'sending' ? 0.6 : 1 }}>
-          {submitState === 'sending' ? 'Creando el regalo…' : 'Finalizar y crear el link'}
-        </button>
+        <>
+          {/* Autorización de tratamiento de datos (Ley 1581): sin marcarla
+              no se crea el regalo (el servidor también lo exige). */}
+          <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', textAlign: 'left', fontSize: 12.5, lineHeight: 1.45, color: C.ink, marginBottom: 12, cursor: 'pointer' }}>
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ marginTop: 3, width: 18, height: 18, flexShrink: 0, accentColor: C.rose }} />
+            <span>
+              Autorizo el tratamiento de los datos de este regalo según la{' '}
+              <a href="/privacidad" target="_blank" rel="noopener noreferrer" style={{ color: C.rose, fontWeight: 700 }}>política de datos</a>,
+              y declaro que tengo permiso de {partnerName || 'mi pareja'} y de las demás personas que aparecen en las fotos y audios que subí.
+            </span>
+          </label>
+          <button onClick={() => consent && onFinalize()} disabled={submitState === 'sending' || !consent} className="pg-btn pg-btn-rose pg-focus" style={{ width: '100%', padding: 14, fontSize: 15, marginBottom: 12, opacity: submitState === 'sending' || !consent ? 0.6 : 1 }}>
+            {submitState === 'sending' ? 'Creando el regalo…' : 'Finalizar y crear el link'}
+          </button>
+        </>
       )}
 
       {submitState === 'success' && (
@@ -1330,6 +1345,9 @@ function SummaryStep({ petName, partnerName, previewRecipe, appStyle, foods, phr
           {copyState === 'error' && (
             <p style={{ fontSize: 11.5, color: C.rose, margin: '0 0 6px' }}>No se pudo copiar solo: mantén presionado el link para copiarlo.</p>
           )}
+          <p style={{ fontSize: 11.5, color: C.inkSoft, lineHeight: 1.45, textAlign: 'left', margin: '4px 0 6px' }}>
+            Puedes probarlo en este celular sin problema. Si lo abres en otro, ese quedará como el celular de {partnerName || 'tu pareja'}; lo desvinculas desde tu rincón.
+          </p>
           {resultMode === 'local' && (
             <p style={{ fontSize: 11.5, color: C.inkSoft, lineHeight: 1.45, textAlign: 'left' }}>
               <b style={{ color: C.amber }}>Modo de prueba:</b> se guardó solo en este dispositivo porque el servidor no respondió.
@@ -1509,6 +1527,9 @@ export default function TamagiftWizard() {
       // La ficha de lo personal (ver personal/catalog.js).
       profile: JSON.stringify(buildProfile(about, { partnerName, creatorName })),
       access_key: accessKey.trim() || null,
+      // Solo se llega aquí con la casilla de la política marcada.
+      acepta_datos: true,
+      version_politica: POLICY_VERSION,
     };
     try {
       const { slug, mode, ownerToken } = await createPet(payload);
@@ -1540,7 +1561,7 @@ export default function TamagiftWizard() {
     setTestState('working');
     try {
       const { payload } = await buildTestPet();
-      const { slug, mode, ownerToken } = await createPet({ ...payload, app_style: appStyle, access_key: accessKey.trim() || null });
+      const { slug, mode, ownerToken } = await createPet({ ...payload, app_style: appStyle, access_key: accessKey.trim() || null, acepta_datos: true, version_politica: POLICY_VERSION });
       setResultToken(ownerToken || null);
       try {
         localStorage.setItem(`tamagift:gamestate:${slug}`, JSON.stringify(testGameState()));

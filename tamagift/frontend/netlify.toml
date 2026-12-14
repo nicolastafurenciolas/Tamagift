@@ -2,6 +2,16 @@
   command = "npm run build"
   publish = "dist"
 
+# Fotos, dibujos y audios de cada regalo (ver backend/storage.py): el juego
+# los pide a /media/… de este mismo dominio y Netlify los trae del backend.
+# CAMBIA la URL por la de tu backend en Railway (la misma de VITE_API_BASE).
+# Va ANTES de la regla de abajo: Netlify usa la primera que coincide.
+[[redirects]]
+  from = "/media/*"
+  to = "https://TU-URL.up.railway.app/media/:splat"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
