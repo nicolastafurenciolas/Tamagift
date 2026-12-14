@@ -945,12 +945,16 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
     play('timbre');
     setBubble({ text: `¡Din-don! ¡Vino ${giverMochiName}!`, tone: 'gusta' });
     bubbleHold.current = Date.now() + 6000;
-    setSummon({ key: Date.now(), x: VISIT_SPOT, hold: 45, face: -1, focus: VISIT_FOCUS });
-    setGiverVisit({ phase: 'llega', recipe: giverRecipe, kind, id: item.id, line: `¡Hola, ${names.nombre || 'amor'}! Vine en persona a traerte esto 💌` });
+    // «Recibir» aparece cuando la mascota ya llegó a la puerta (o a los 5 s,
+    // por si está dormida o el cuarto en obra), para que el abrazo se vea
+    const ready = () => setGiverVisit((v) => (v && v.phase === 'llega' && !v.ready ? { ...v, ready: true } : v));
+    setSummon({ key: Date.now(), x: VISIT_SPOT, hold: 45, face: -1, focus: VISIT_FOCUS, onArrive: ready });
+    setTimeout(ready, 5000);
+    setGiverVisit({ phase: 'llega', ready: false, recipe: giverRecipe, kind, id: item.id, line: `¡Hola, ${names.nombre || 'amor'}! Vine en persona a traerte esto 💌` });
   }
   function receiveVisit() {
     const v = giverVisit;
-    if (!v || v.phase !== 'llega') return;
+    if (!v || v.phase !== 'llega' || !v.ready) return;
     if (v.kind === 'voz') openVoiceById(v.id);
     else if (v.kind === 'paquete') { setGame((g) => arriveAll(g)); setUnboxOpen(true); }
     else openLetterById(v.id);
@@ -1760,7 +1764,7 @@ export default function TamagiftGame({ slug: slugProp, devScreen, devOpened }) {
               ) : giverVisit && giverVisit.phase !== 'chau' ? (
                 <StoryCard
                   who={giverMochiName} text={giverVisit.line} tone="rose"
-                  choices={giverVisit.phase === 'llega' ? [{ id: 'recibir', label: 'Recibir' }] : []} onChoice={receiveVisit}
+                  choices={giverVisit.phase === 'llega' && giverVisit.ready ? [{ id: 'recibir', label: 'Recibir' }] : []} onChoice={receiveVisit}
                 />
               ) : bubble.text && bubble.tone === 'life' && bubble.scene ? (
                 <LifeBubble key={bubble.text} scene={bubble.scene} onOffer={() => lifeOffer(bubble.scene)} />

@@ -273,7 +273,7 @@ export default function Room({
   extraReserved = 0,   // alto que ocupan paneles abiertos debajo (comida, música)
   parcel = false,      // hay una caja en la puerta
   onOpenParcel,
-  summon = null,       // { key, x, hold?, face?, focus? }: la mascota camina hasta x (p. ej. a abrir la puerta), se queda `hold` s mirando a `face` y la cámara encuadra `focus`
+  summon = null,       // { key, x, hold?, face?, focus?, onArrive? }: la mascota camina hasta x (p. ej. a abrir la puerta), se queda `hold` s mirando a `face` y la cámara encuadra `focus`
   paintJob = null,     // { kind: 'pared'|'piso', value, key }: obra en curso
   onPaintDone,
   world = null,        // { phase, weather, lightsOff }
@@ -285,6 +285,7 @@ export default function Room({
   cameraApi = null,    // ref: aquí queda la función que toma la foto (snapshot.js)
 }) {
   const viewportRef = useRef(null);
+  const arrived = useRef(null);   // a quién avisar cuando llegue a donde la llamaron
   const worldRef = useRef(null);
   const petRef = useRef(null);
 
@@ -361,6 +362,8 @@ export default function Room({
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       if (!editing && !paintJob && !asleep) stepPet(pet.current, dt);
+      // llegó a donde la llamaron: avisa (p. ej. la visita ya puede entregar)
+      if (arrived.current && pet.current.state === 'idle') { const cb = arrived.current; arrived.current = null; cb(); }
       // Pintando: si el dedo llega al borde, la cámara avanza sola (y sigue
       // pintando por donde pasa).
       const d = drag.current;
@@ -411,6 +414,7 @@ export default function Room({
     // `focus`: la cámara encuadra ese punto mientras dura (p. ej. la
     // mascota y su visita, juntas)
     cam.current.focus = summon.focus != null ? { x: summon.focus, until: performance.now() + Math.max(7, summon.hold || 0) * 1000 } : null;
+    arrived.current = summon.onArrive || null;
   }, [summon && summon.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Guarda dónde quedó la mascota al salir, para que no reaparezca
